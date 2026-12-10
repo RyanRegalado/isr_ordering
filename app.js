@@ -3,25 +3,35 @@ const $ = id => document.getElementById(id);
 const key = 'isr-ordering.scenario.v2';
 let scenario = example();
 let selectedWeek = 4;
+let revision = 0;
 const el = (tag, text) => Object.assign(document.createElement(tag), {textContent: text ?? ''});
 const notice = text => $('notice').textContent = text;
+const fmt = n => n.toLocaleString(undefined, {maximumFractionDigits: 3});
 
-function numeric(value, label, update, min = 0, max = Infinity) {
+function inputsUpdated() {
+  revision++;
+  $('issues').replaceChildren();
+  $('status').textContent = 'Inputs updated';
+  $('status').className = 'badge';
+  $('result-note').textContent = 'Run the model to calculate a plan for these inputs.';
+  notice('');
+}
+
+function numeric(value, label, update, min = 0, max = Infinity, step = 'any') {
   const input = el('input');
-  Object.assign(input, {type:'number', min:String(min), step:'any', value});
+  Object.assign(input, {type:'number', min:String(min), step, value});
   if (Number.isFinite(max)) input.max = String(max);
   input.setAttribute('aria-label', label);
   input.onchange = () => {
     const n = input.valueAsNumber;
-    if (!Number.isFinite(n) || n < min || n > max) {
+    if (!Number.isFinite(n) || n < min || n > max || (step === '1' && !Number.isInteger(n))) {
       input.value = value;
       notice('Enter a value within the allowed range.');
       return;
     }
     value = n;
     update(n);
-    $('issues').replaceChildren();
-    $('status').textContent = 'Inputs updated';
+    inputsUpdated();
   };
   return input;
 }
@@ -30,11 +40,15 @@ function setupTable(id, labels) {
   for (const label of labels) row.append(el('th', label));
   return table.createTBody();
 }
-function render() {
-  $('issues').replaceChildren();
-  $('status').textContent = 'Ready for input';
+function render(resetResults = true) {
+  if (resetResults) {
+    inputsUpdated();
+    $('status').textContent = 'Ready for input';
+  }
   $('week-entry').replaceChildren();
   $('gamma-field').replaceChildren(numeric(scenario.gamma, 'Final inventory weight', n => scenario.gamma = n));
+  $('minimum-field').replaceChildren(numeric(scenario.minimum, 'Minimum pallets per order', n => scenario.minimum = n));
+  $('limit-field').replaceChildren(numeric(scenario.M, 'Maximum units per order', n => scenario.M = n, 1, Infinity, '1'));
   $('parameters').replaceChildren();
   $('matrix').replaceChildren();
   const params = setupTable('parameters', ['Item','Capacity · units','Starting inventory · units','Pallet fraction per unit']);
@@ -60,8 +74,7 @@ function render() {
         return notice('Enter a nonnegative demand or leave the field blank.');
       }
       a.demand[selectedWeek] = input.value === '' ? null : input.valueAsNumber;
-      $('status').textContent = 'Inputs updated';
-      $('issues').replaceChildren();
+      inputsUpdated();
       const updated = forecast(a.demand);
       input.placeholder = updated[selectedWeek] ?? 'No prior data';
       for (const t of weeks.slice(1)) {
@@ -112,21 +125,78 @@ $('file').onchange = async () => {
   } catch (e) { notice(e.message); }
   finally { $('file').value=''; }
 };
+function resultTable(title, headers, rows, parent = $('issues')) {
+  parent.append(el('h3', title));
+  const wrap = el('div'); wrap.className = 'scroll';
+  const table = el('table');
+  const head = table.createTHead().insertRow();
+  headers.forEach(label => head.append(el('th', label)));
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    values.forEach((value, i) => row.append(el(i === 0 ? 'th' : 'td', value)));
+  }
+  wrap.append(table); parent.append(wrap);
+}
+
+function showResults(data) {
+  $('status').textContent = data.status === 'infeasible' ? 'Infeasible' : 'Optimal';
+  $('status').className = 'badge ' + (data.status === 'infeasible' ? 'bad' : 'good');
+  $('result-note').textContent = data.message;
+  $('issues').replaceChildren();
+  if (!data.items) return;
+  const feature = el('div'); feature.className = 'feature';
+  feature.append(el('span', 'Orders over the semester'), el('strong', data.num_orders),
+    el('p', data.order_weeks.length ? 'Place orders in weeks ' + data.order_weeks.join(', ') + '.' : 'Starting inventory covers all demand.'));
+  $('issues').append(feature);
+  const metrics = el('div'); metrics.className = 'metrics';
+  for (const [label, value] of [['Total pallets', data.total_pallets], ['Objective value', data.objective]]) {
+    const card = el('article'); card.append(el('span', label), el('strong', fmt(value))); metrics.append(card);
+  }
+  $('issues').append(metrics, el('p', 'Objective = number of orders + final inventory weight × ending units.'));
+  resultTable('Item totals', ['Item', 'Ordered units', 'Ending units'],
+    data.items.map(item => [item.name, fmt(item.total_ordered), fmt(item.final_inventory)]));
+  if (data.order_weeks.length) {
+    resultTable('Order schedule', ['Place in week', 'Arrives in week', ...data.items.map(item => item.name), 'Pallets'],
+      data.order_weeks.map(t => [t, t + 1, ...data.items.map(item => fmt(item.orders[t])), fmt(data.pallets[t])]));
+  }
+  const details = el('details'); details.append(el('summary', 'Weekly inventory'));
+  details.append(el('p', "Inventory before each week's demand. Ending units are after Week 16 demand."));
+  resultTable('Inventory · units', ['Item', ...weeks.slice(1).map(t => 'W' + t), 'Ending'],
+    data.items.map(item => [item.name, ...item.inventory.slice(1).map(fmt), fmt(item.final_inventory)]), details);
+  $('issues').append(details);
+}
+
 $('check').onclick = async () => {
-  if (location.protocol === 'file:') return notice('This local preview supports editing and saving inputs. The solver connects through the hosted API.');
+  if (location.protocol === 'file:') return notice('Start python server.py and open http://localhost:8000 to run the model.');
+  let runRevision;
   try {
-    const snapshot = JSON.stringify(scenario);
     const inputs = validate(scenario);
     inputs.items = inputs.items.map(item => ({...item, demand: forecast(item.demand)}));
     if (inputs.items.some(item => item.demand.includes(null))) return notice('Enter Week 1 demand for each item to start the forecast.');
+    runRevision = revision;
+    $('check').disabled = true;
+    $('check').textContent = 'Running model…';
+    $('status').textContent = 'Solving';
+    $('status').className = 'badge';
+    $('issues').replaceChildren();
+    $('result-note').textContent = 'Calculating an ordering plan…';
+    notice('');
     const response = await fetch('/api/solve', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(inputs)});
     const data = await response.json();
-    if (snapshot !== JSON.stringify(scenario)) return;
-    $('status').textContent = response.ok ? data.status : 'Solver unavailable';
-    $('issues').replaceChildren();
-    notice(data.message);
-    for (const item of data.items ?? []) $('issues').append(el('p', item.name+' — Orders: '+item.orders.join(', ')+' · Inventory: '+item.inventory.join(', ')));
-  } catch (e) { notice(e.message); }
+    if (runRevision !== revision) return;
+    if (!response.ok) throw Error(data.message || 'The model could not be run.');
+    showResults(data);
+  } catch (e) {
+    if (runRevision !== undefined && runRevision !== revision) return;
+    $('status').textContent = 'Unable to run';
+    $('status').className = 'badge bad';
+    $('result-note').textContent = 'Check the inputs and try again.';
+    notice(e.message);
+  } finally {
+    $('check').disabled = false;
+    $('check').textContent = 'Run model';
+  }
 };
 for (const t of weeks.slice(1)) {
   const option = el('option', 'Week '+t);
@@ -138,7 +208,7 @@ function selectNextWeek() {
   selectedWeek = next ?? 16;
   $('entry-week').value = selectedWeek;
 }
-$('entry-week').onchange = () => { selectedWeek = Number($('entry-week').value); render(); };
+$('entry-week').onchange = () => { selectedWeek = Number($('entry-week').value); render(false); };
 selectNextWeek();
 render();
 try { if (localStorage.getItem(key)) load(); } catch {}

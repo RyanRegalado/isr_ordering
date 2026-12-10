@@ -42,3 +42,10 @@ th { background: #f3e5d4; }
 .settings p { margin:8px 0 0; }
 .week-entry { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:12px; margin-top:14px; }
 .estimated { font-style:italic; color:var(--muted); background:#f8eddf; }
+.feature strong { color: #fffaf1; }
+.feature p { line-height: 1.6; }
+#issues > p, #issues details p { color: var(--muted); font-size: 14px; line-height: 1.6; }
+#issues table { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#issues th:first-child { min-width: 110px; }
+.actions button:disabled { opacity: .6; cursor: wait; }
+.results { position: static; }

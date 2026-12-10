@@ -1,17 +1,19 @@
 # ISR Ordering
 
-Run `python server.py` and open http://localhost:8000. The example values are illustrative. This repository provides the UI and API contract for the team's solver.
+Install dependencies with `python -m pip install -r requirements.txt`, start `python server.py`, and open http://localhost:8000.
+
+Enter capacities, starting inventory, pallet fractions, weekly demand, final inventory weight, minimum pallets, and maximum combined units per order. Click **Run model**. Example values are illustrative. The results show the order count, placement/arrival weeks, item quantities, pallet totals, objective value, ending inventory, and weekly inventory.
+
+Orders arrive one week after placement, so starting stock must cover Week 1 demand. Inventory is shown before each week's demand; ending inventory is after Week 16 demand. The objective is `order count + gamma * ending inventory`.
+
+Browser saves and JSON import/export preserve blanks. Before submission, the browser fills blank demand using up to three preceding weeks, including earlier forecasts, rounded to two decimals. Week 1 demand is required for every item.
 
 ## Model integration
 
-- `GET /api/meta` returns `{"modelReady":false,"schemaVersion":2}`. Change availability when the solver is connected.
-- `POST /api/solve` accepts JSON with `version: 2`, `weeks`, `minimum` (pallets), `gamma`, and `items`. Each item has `name`, `capacity`, `volume` (pallets per unit), `initial`, and a `demand` array of 17 values. Quantities use the same units per item. The weeks array is [0, 1, ..., 16]. Demand arrays follow those indices. The minimum is fixed at 2.
-- Currently the endpoint returns HTTP 501 with a `message`. The solver should return HTTP 200 with `status` (`optimal`, `feasible`, or `infeasible`) and a human-readable `message`. For solutions, include `items` in request order with `name`, `orders`, and `inventory` arrays of 17 values, indexed by weeks 0–16. Return an error `message` for invalid requests.
+`GET /api/meta` reports model availability. `POST /api/solve` accepts `version: 2`, `weeks: [0, ..., 16]`, `gamma`, `minimum` (pallets), `M` (maximum units per order; default 1000), and five `items` in this order: Chicken Tenders, Boba, Tea, Syrup, Rice. Each item supplies `name`, `capacity`, `initial`, `volume` (pallets per unit), and 17 numeric `demand` entries. Demand at Week 0 is always zero.
 
-Render uses the Python web service in `render.yaml`, following the hosting pattern used by Baja Rank Lab.
+`solver.py` constructs `InputParams`: demand has shape `(5, 16)` using Weeks 1-16; capacity, volume proportion, and starting inventory have shape `(5, 1)`. It calls `run_model(params)` and translates the `ISRModelOutput` into JSON.
 
-`demand[0]` is fixed at zero. The UI displays Weeks 1–16 and normalizes Week 0 when loading saved or imported inputs.
+The response includes `status`, `message`, `num_orders`, `order_weeks` (1-based), `objective`, `pallets`, `total_pallets`, and `items`. Item outputs include 17-entry `orders` and `inventory` arrays plus `total_ordered` and `final_inventory`. Index 0 is a placeholder: orders are zero and inventory equals starting stock. Inventory indices 1-16 are stock before demand in the corresponding week. Infeasible results have a message and no items. Invalid inputs return HTTP 400; solver failures return HTTP 500. Editing inputs clears the previous plan.
 
-Replace `solve = None` in server.py with `from solver import solve`. The callable receives the validated request dictionary and returns a dictionary matching the response above. Inputs outside the contract return 400. Invalid solver output returns 500. Set Render's build command to install your solver dependencies when needed.
-
-Saved JSON keeps blanks as null. The browser fills them before submission using the previous three available weeks, including earlier forecasts and excluding Week 0. It rounds estimates to two decimals and requires Week 1 for all five items. The API receives numeric demand for all 17 indices. Inventory is measured before that week's demand, with inventory[0] equal to starting stock.
+Render installs `requirements.txt` and starts `server.py`. Run integration checks with `python -m unittest discover -s tests`.

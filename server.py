@@ -3,14 +3,11 @@ from pathlib import Path
 import json
 import os
 import math
+from solver import solve
 
 ITEMS = ["Chicken Tenders", "Boba", "Tea", "Syrup", "Rice"]
 ROOT = Path(__file__).parent
 STATIC = ROOT / "public" if (ROOT / "public/index.html").is_file() else ROOT
-
-# Assign the team's callable here when available, e.g. from solver import solve
-solve = None
-
 
 def quantity(x):
     return type(x) in (int, float) and math.isfinite(x) and x >= 0
@@ -30,8 +27,16 @@ def valid(data, output=False):
             return not data.get("items")
         if data.get("status") not in ("optimal", "feasible"):
             return False
+        if not (quantity(data.get("objective")) and quantity(data.get("total_pallets"))
+                and type(data.get("num_orders")) is int and 0 <= data["num_orders"] <= 16
+                and isinstance(data.get("order_weeks"), list)
+                and all(type(t) is int and 1 <= t <= 16 for t in data["order_weeks"])
+                and len(data["order_weeks"]) == data["num_orders"]
+                and series(data.get("pallets"))):
+            return False
     elif (data.get("version") != 2 or data.get("weeks") != list(range(17))
-          or data.get("minimum") != 2 or not quantity(data.get("gamma"))):
+          or not quantity(data.get("minimum")) or not quantity(data.get("gamma"))
+          or type(data.get("M", 1000)) is not int or data.get("M", 1000) < 1):
         return False
     rows = data.get("items")
     if not isinstance(rows, list) or len(rows) != len(ITEMS):
@@ -40,7 +45,8 @@ def valid(data, output=False):
         if not isinstance(row, dict) or row.get("name") != name:
             return False
         if output:
-            if not series(row.get("orders")) or not series(row.get("inventory")):
+            if not (series(row.get("orders")) and series(row.get("inventory"))
+                    and quantity(row.get("total_ordered")) and quantity(row.get("final_inventory"))):
                 return False
         elif not (quantity(row.get("capacity")) and quantity(row.get("initial"))
                   and quantity(row.get("volume")) and 0 < row["volume"] <= 1
@@ -86,9 +92,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not valid(payload):
                 raise ValueError
         except (ValueError, OverflowError, RecursionError):
-            return self.send_json(400, {"message": "Invalid inputs. Check the five items and Week 0–16 values."})
-        if solve is None:
-            return self.send_json(501, {"message": "Inputs validated. The team solver is not connected yet."})
+            return self.send_json(400, {"message": "Invalid inputs. Check the five items, weeks 0-16, and ordering settings."})
         try:
             result = solve(payload)
             if not valid(result, output=True):
